@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'user_type.dart';
+import 'role_policy.dart';
 import '../utils/api_constants.dart';
 
 // UserRole alias kept for backward compatibility with existing Staff screens
@@ -32,6 +33,9 @@ class AuthProvider extends ChangeNotifier {
   String? _studentDob;
 
   // ── Getters ──────────────────────────────────────────────────────────────
+  List<String> get staffRoles => RolePolicy.parse(_userData?['role']);
+  bool hasRole(String role) => RolePolicy.any(_userData?['role'], [role]);
+  bool get canRemoteView => RolePolicy.getCanRemoteView(_userData?['role']);
   bool get isAuthenticated => _isAuthenticated;
   bool get isLoading       => _isLoading;
   String? get accessToken  => _accessToken;
@@ -76,6 +80,9 @@ class AuthProvider extends ChangeNotifier {
           _accessToken     = savedToken;
           _userData        = json.decode(savedUserData) as Map<String, dynamic>;
           _isAuthenticated = true;
+          // Verify server-side revocation and refresh roles on restore.
+          // Do not keep a revoked or expired staff token active offline.
+          await _validateSavedStaffSession();
         } catch (e) {
           debugPrint('AuthProvider: failed to parse saved session — $e');
           await _clearAuthPrefs();
@@ -88,41 +95,52 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  // ── Staff DOB login ───────────────────────────────────────────────────────
-  // NOTE: DOB comparison is performed server-side via a POST to staffLogin.
-  // If your backend doesn't have a dedicated auth endpoint yet, use staffLogin
-  // and pass credentials in the body — never fetch the full profile and compare client-side.
-  Future<void> loginWithStaffIdAndDOB(String staffId, String dob) async {
-    final cleanId  = staffId.trim().toUpperCase();
-    final cleanDob = dob.trim();
 
-    final res = await http
-        .post(
-          Uri.parse(ApiConstants.staffLogin),
-          headers: ApiConstants.headers,
-          body: json.encode({'staff_id': cleanId, 'dob': cleanDob}),
-        )
-        .timeout(const Duration(seconds: 15));
-
-    if (res.statusCode != 200) {
-      final msg = _parseError(res.body) ?? 'Login failed (${res.statusCode})';
-      throw Exception(msg);
+  Future<void> _validateSavedStaffSession() async {
+    if (_accessToken == null || _userData == null) return;
+    try {
+      final status = await http.get(
+        Uri.parse('${ApiConstants.staffBase}/staff/auth/session-status'),
+        headers: ApiConstants.authHeaders(_accessToken!),
+      ).timeout(const Duration(seconds: 9));
+      if (status.statusCode == 401 || status.statusCode == 403) {
+        await _clearAuthPrefs();
+        _accessToken = null;
+        _userData = null;
+        _userType = UserType.unknown;
+        _isAuthenticated = false;
+        return;
+      }
+      if (status.statusCode != 200) return; // transient server issue
+      final id = _userData?['staff_id']?.toString() ?? '';
+      if (id.isEmpty) return;
+      final response = await http.get(
+        Uri.parse('${ApiConstants.staffBase}/staff/${Uri.encodeComponent(id)}'),
+        headers: ApiConstants.authHeaders(_accessToken!),
+      ).timeout(const Duration(seconds: 9));
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        if (data is Map && data['staff_id']?.toString() == id) {
+          _userData = {...?_userData, 'role': data['role'],
+            'hod_for': data['hod_for'],
+            'department_code': data['department_code'],
+            'department_name': data['department_name'],
+            'stream': data['stream'], 'shift': data['shift']};
+          _userType = _detectUserType(_userData!, '');
+          await _persistStaffSession(
+            token: _accessToken!, userData: _userData!, userType: _userType);
+        }
+      }
+    } catch (_) {
+      // A temporary connection failure must not manufacture extra permissions;
+      // it retains only the previously authenticated server-provided roles.
     }
+  }
 
-    final body = json.decode(res.body) as Map<String, dynamic>;
-    // Backend should return { token, user: {...} }
-    final token    = body['token']?.toString() ?? body['access_token']?.toString() ?? '';
-    final userData = (body['user'] ?? body['data'] ?? body) as Map<String, dynamic>;
-
-    if (token.isEmpty) throw Exception('Server did not return a token.');
-
-    final type = _detectUserType(userData, userData['college_email']?.toString() ?? '');
-    await _persistStaffSession(token: token, userData: userData, userType: type);
-    _accessToken     = token;
-    _userData        = userData;
-    _userType        = type;
-    _isAuthenticated = true;
-    notifyListeners();
+  // Staff login uses the server's OTP flow. There is no DOB-based
+  // staff-login endpoint in the supplied server implementation.
+  Future<void> loginWithStaffIdAndDOB(String staffId, String dob) async {
+    throw UnsupportedError('Staff DOB login is not supported. Sign in with a staff OTP.');
   }
 
   // ── Staff OTP login ───────────────────────────────────────────────────────
@@ -180,6 +198,13 @@ class AuthProvider extends ChangeNotifier {
     required String dob,
   }) async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_PrefKeys.accessToken);
+    await prefs.remove(_PrefKeys.userData);
+    _accessToken = null;
+    _userData = null;
+    _isImpersonating = false;
+    _adminSnapshotToken = null;
+    _adminSnapshotUserData = null;
     await prefs.setString(_PrefKeys.userType,     UserType.student.stringValue);
     await prefs.setString(_PrefKeys.rollNo,       rollNo);
     await prefs.setString(_PrefKeys.studentName,  name);
@@ -203,66 +228,59 @@ class AuthProvider extends ChangeNotifier {
   /// Admin enters a staff ID -> POST /staff/remote-view -> borrow that staff's
   /// session (token + profile) exactly like the web portal's "Remote View".
   Future<void> impersonateStaff(String targetStaffId) async {
-    if (_accessToken == null) throw Exception('Admin session expired. Please log in again.');
-
-    final res = await http
-        .post(
-          Uri.parse(ApiConstants.staffRemoteView),
-          headers: ApiConstants.authHeaders(_accessToken!),
-          body: json.encode({'target_staff_id': targetStaffId.trim().toUpperCase()}),
-        )
-        .timeout(const Duration(seconds: 15));
-
-    final body = json.decode(res.body) as Map<String, dynamic>;
-    if (res.statusCode != 200 || body['success'] != true) {
-      throw Exception(body['message']?.toString() ?? 'Staff not found (${res.statusCode})');
+    if (!_isAuthenticated || !canRemoteView || _isImpersonating ||
+        _accessToken == null) {
+      throw StateError('Remote View requires an active authorised admin session.');
     }
-
-    final token = body['token']?.toString() ?? '';
-    final staffData = (body['data'] ?? {}) as Map<String, dynamic>;
-    if (token.isEmpty) throw Exception('Server did not return a token.');
-
-    // Snapshot the admin's own session once, so we can return to it later.
-    if (!_isImpersonating) {
-      _adminSnapshotToken = _accessToken;
-      _adminSnapshotUserData = _userData;
+    final targetId = targetStaffId.trim().toUpperCase();
+    if (!RegExp(r'^BHC-[A-Z]{3}-\d{5}$').hasMatch(targetId)) {
+      throw ArgumentError('Enter a valid staff ID (BHC-XXX-XXXXX).');
     }
-
-    final type = _detectUserType(staffData, staffData['college_email']?.toString() ?? '');
-    await _persistStaffSession(token: token, userData: staffData, userType: type);
-    _accessToken     = token;
-    _userData        = staffData;
-    _userType        = type;
+    final response = await http.post(
+      Uri.parse(ApiConstants.staffRemoteView),
+      headers: ApiConstants.authHeaders(_accessToken!),
+      body: json.encode({'target_staff_id': targetId}),
+    ).timeout(const Duration(seconds: 15));
+    final decoded = json.decode(response.body);
+    if (decoded is! Map || response.statusCode != 200 ||
+        decoded['success'] != true || decoded['token'] is! String ||
+        decoded['data'] is! Map) {
+      throw StateError(decoded is Map
+          ? (decoded['message']?.toString() ?? 'Remote View denied.')
+          : 'Remote View denied.');
+    }
+    final target = Map<String, dynamic>.from(decoded['data'] as Map);
+    if (target['staff_id']?.toString().toUpperCase() != targetId) {
+      throw StateError('Remote View returned a different staff member.');
+    }
+    _adminSnapshotToken = _accessToken;
+    _adminSnapshotUserData = Map<String, dynamic>.from(_userData ?? {});
+    _accessToken = decoded['token'] as String;
+    _userData = target;
+    _userType = _detectUserType(target, '');
     _isImpersonating = true;
-    _isAuthenticated = true;
+    // SECURITY: The borrowed staff token is deliberately NEVER persisted.
+    // Restarting the app restores the original admin session, not a borrowed one.
     notifyListeners();
   }
 
-  /// Drop the borrowed staff session and restore the admin's own session.
   Future<void> endImpersonation() async {
-    if (!_isImpersonating || _adminSnapshotToken == null || _adminSnapshotUserData == null) return;
-
-    final type = _detectUserType(
-      _adminSnapshotUserData!,
-      _adminSnapshotUserData!['college_email']?.toString() ?? '',
-    );
-    await _persistStaffSession(
-      token: _adminSnapshotToken!,
-      userData: _adminSnapshotUserData!,
-      userType: type,
-    );
-    _accessToken     = _adminSnapshotToken;
-    _userData        = _adminSnapshotUserData;
-    _userType        = type;
-    _isImpersonating = false;
+    if (!_isImpersonating) return;
+    _accessToken = _adminSnapshotToken;
+    _userData = _adminSnapshotUserData;
+    _userType = _detectUserType(_userData ?? {}, '');
     _adminSnapshotToken = null;
     _adminSnapshotUserData = null;
+    _isImpersonating = false;
     notifyListeners();
   }
 
   // ── Logout ────────────────────────────────────────────────────────────────
   Future<void> logout() async {
     await _clearAuthPrefs(); // only removes auth keys, not all prefs
+    _isImpersonating = false;
+    _adminSnapshotToken = null;
+    _adminSnapshotUserData = null;
     _isAuthenticated = false;
     _accessToken     = null;
     _userData        = null;
@@ -280,19 +298,9 @@ class AuthProvider extends ChangeNotifier {
 
   // ── Helpers ───────────────────────────────────────────────────────────────
   UserType _detectUserType(Map<String, dynamic> data, String email) {
-    final id          = data['staff_id']?.toString() ?? '';
-    final designation = (data['designation']?.toString() ?? '').toLowerCase();
-    final lowerEmail  = email.toLowerCase();
-
-    if (data['is_admin'] == true || id.contains('ADM') ||
-        lowerEmail.contains('admin@')) return UserType.admin;
-
-    if (data['is_hod'] == true || id.contains('HOD') ||
-        lowerEmail.contains('hod.') ||
-        designation.contains('head') || designation.contains('hod')) {
-      return UserType.hod;
-    }
-
+    final roles = data['role'];
+    if (RolePolicy.getIsAdmin(roles)) return UserType.admin;
+    if (RolePolicy.getIsHod(roles)) return UserType.hod;
     return UserType.staff;
   }
 
@@ -312,6 +320,12 @@ class AuthProvider extends ChangeNotifier {
     required UserType userType,
   }) async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_PrefKeys.rollNo);
+    await prefs.remove(_PrefKeys.studentName);
+    await prefs.remove(_PrefKeys.studentDob);
+    _studentRollNo = null;
+    _studentName = null;
+    _studentDob = null;
     await prefs.setString(_PrefKeys.accessToken, token);
     await prefs.setString(_PrefKeys.userData,    json.encode(userData));
     await prefs.setString(_PrefKeys.userType,    userType.stringValue);

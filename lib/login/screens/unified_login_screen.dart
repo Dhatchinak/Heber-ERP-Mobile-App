@@ -7,7 +7,7 @@ import 'package:provider/provider.dart';
 import '../../core/auth/auth_provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/api_constants.dart';
-import '../../Staff/screens/staff_dashboard.dart';
+import '../../Staff/screens/role_home.dart';
 import '../../Student/screens/main_page.dart';
 
 class UnifiedLoginScreen extends StatefulWidget {
@@ -243,7 +243,7 @@ Future<void> _sendOtp() async {
         )
         .timeout(const Duration(seconds: 15));
 
-    debugPrint('SendOTP status: ${otpRes.statusCode} body: ${otpRes.body}');
+    debugPrint('SendOTP status: ${otpRes.statusCode}');
 
     if (otpRes.statusCode == 200) {
       final data = json.decode(otpRes.body);
@@ -293,7 +293,7 @@ Future<void> _sendOtp() async {
           )
           .timeout(const Duration(seconds: 15));
 
-      debugPrint('VerifyOTP status: ${verRes.statusCode} body: ${verRes.body}');
+      debugPrint('VerifyOTP status: ${verRes.statusCode}');
 
       if (verRes.statusCode == 200) {
         final d = json.decode(verRes.body);
@@ -324,7 +324,7 @@ Future<void> _sendOtp() async {
           if (!mounted) return;
           Navigator.pushReplacement(
             context,
-            MaterialPageRoute(builder: (_) => const StaffDashboard()),
+            MaterialPageRoute(builder: (_) => const RoleBasedHome()),
           );
           return;
         }

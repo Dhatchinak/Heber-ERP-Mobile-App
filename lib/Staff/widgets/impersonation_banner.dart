@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/auth/auth_provider.dart';
+import '../screens/role_home.dart';
 
 class ImpersonationBanner extends StatelessWidget {
   final Widget child;
@@ -52,7 +53,9 @@ class ImpersonationBanner extends StatelessWidget {
                       onPressed: () async {
                         await auth.endImpersonation();
                         if (context.mounted) {
-                          Navigator.of(context).popUntil((r) => r.isFirst);
+                          Navigator.of(context).pushAndRemoveUntil(
+                            MaterialPageRoute(builder: (_) => const RoleBasedHome()),
+                            (_) => false);
                         }
                       },
                       child: const Text('Return to Admin', style: TextStyle(fontWeight: FontWeight.bold)),

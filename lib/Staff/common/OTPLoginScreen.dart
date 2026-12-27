@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:bhc_erp/core/auth/auth_provider.dart';
+import 'package:bhc_erp/Staff/screens/role_home.dart';
 
 class OTPLoginScreen extends StatefulWidget {
   const OTPLoginScreen({super.key});
@@ -177,7 +178,7 @@ Future<void> _sendOTPToEmail(String staffId) async {
     ).timeout(const Duration(seconds: 10));
     
     print('SEND OTP - STATUS: ${response.statusCode}');
-    print('SEND OTP - BODY: ${response.body}');
+    // Avoid logging student or staff session details.
     
     if (response.statusCode == 200) {
       final data = json.decode(response.body);
@@ -232,7 +233,7 @@ Future<void> _verifyOTP() async {
     ).timeout(const Duration(seconds: 10));
     
     print('VERIFY OTP - STATUS: ${response.statusCode}');
-    print('VERIFY OTP - BODY: ${response.body}');
+    // Never log OTP verification responses (they contain bearer tokens).
     
     if (response.statusCode == 200) {
       final data = json.decode(response.body);
@@ -240,9 +241,14 @@ Future<void> _verifyOTP() async {
         final userData = data['data'] ?? data['user'] ?? data;
         if (userData['staff_id'] == null) userData['staff_id'] = staffId;
         final authProvider = context.read<AuthProvider>();
-        await authProvider.loginWithOTP(userData);
+        final token = data['token']?.toString() ?? '';
+        if (token.isEmpty) throw StateError('Login response did not contain a session token.');
+        await authProvider.saveStaffSession(
+          accessToken: token, refreshToken: '',
+          userData: Map<String, dynamic>.from(userData as Map));
         if (mounted) {
-          Navigator.pushNamedAndRemoveUntil(context, '/staff-dashboard', (route) => false);
+          Navigator.pushAndRemoveUntil(context,
+            MaterialPageRoute(builder: (_) => const RoleBasedHome()), (route) => false);
         }
         return;
       } else {

@@ -1,6 +1,7 @@
 import 'package:bhc_erp/Staff/common/OTPLoginScreen.dart';
 import 'package:bhc_erp/core/auth/auth_provider.dart';
 import 'package:bhc_erp/Staff/screens/staff_dashboard.dart';
+import 'package:bhc_erp/Staff/screens/role_home.dart';
 import 'package:bhc_erp/Staff/theme_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -37,7 +38,7 @@ class MyApp extends StatelessWidget {
             routes: {
               '/': (context) => const AuthWrapper(),
               '/login': (context) => const OTPLoginScreen(),
-              '/staff-dashboard': (context) => const StaffDashboard(),
+              '/staff-dashboard': (context) => const RoleBasedHome(),
             },
           );
         },
@@ -174,7 +175,7 @@ class _AuthWrapperState extends State<AuthWrapper>
     return Consumer<AuthProvider>(
       builder: (context, authProvider, _) {
         if (!authProvider.isAuthenticated) return const OTPLoginScreen();
-        return const StaffDashboard();
+        return const RoleBasedHome();
       },
     );
   }

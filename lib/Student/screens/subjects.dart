@@ -1,8 +1,7 @@
-﻿import 'package:bhc_erp/Student/theme_provider.dart';
+import 'package:bhc_erp/Student/theme_provider.dart';
 import 'package:bhc_erp/Student/widgets/custom_drawer.dart';
 import 'package:flutter/material.dart';
-import 'dart:convert';
-import 'package:http/http.dart' as http;
+import 'package:bhc_erp/Student/services/student_erp_api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:provider/provider.dart';
 
@@ -28,85 +27,13 @@ class Subject {
 
   factory Subject.fromJson(Map<String, dynamic> json) {
     return Subject(
-      code: json['paperCode'] ?? 'N/A',
-      name: json['paperTitle'] ?? 'No Title',
-      type: json['paperType'] ?? 'Unknown Type',
-      instructor: json['staffName'] ?? 'Unknown Instructor',
-      instructorId: json['staffid'] ?? 'N/A',
-      category: 'Core Subject',
+      code: json['paperCode']?.toString() ?? 'N/A',
+      name: json['paperTitle']?.toString() ?? 'No Title',
+      type: json['paperType']?.toString() ?? 'Unspecified',
+      instructor: json['staffName']?.toString() ?? 'Not assigned',
+      instructorId: json['staffid']?.toString() ?? '',
+      category: json['paperType']?.toString() ?? 'Subject',
     );
-  }
-}
-
-class ApiService {
-  static const String baseUrl = '$baseApiUrl/students/subjects';
-  
-  static Future<List<Subject>> fetchSubjects({
-    required String rollNo,
-    String? programName,
-    String? year,
-    String? section,
-  }) async {
-    try {
-      if (programName != null && year != null && section != null) {
-        final Map<String, dynamic> requestBody = {
-          'program_name': programName,
-          'year': year.replaceAll('Year ', ''),
-          'section_name': section,
-        };
-
-        final response = await http
-            .post(
-              Uri.parse(baseUrl),
-              headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json',
-                'Referer': refererUrl,
-              },
-              body: json.encode(requestBody),
-            )
-            .timeout(const Duration(seconds: 15));
-
-        if (response.statusCode == 200) {
-          final responseData = json.decode(response.body);
-          if (responseData['success'] == true && responseData['data']?['subjects'] is List) {
-            final subjects = responseData['data']['subjects'] as List;
-            return subjects.map((data) => Subject.fromJson(data)).toList();
-          }
-        }
-      }
-
-      final response2 = await http
-          .get(
-            Uri.parse('$baseUrl?rollNo=$rollNo'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Accept': 'application/json',
-              'Referer': refererUrl,
-            },
-          )
-          .timeout(const Duration(seconds: 15));
-
-      if (response2.statusCode == 200) {
-        final responseData = json.decode(response2.body);
-        return _parseSubjects(responseData);
-      }
-
-      throw Exception('No valid response received');
-    } catch (e) {
-      throw Exception('Failed to load subjects: $e');
-    }
-  }
-
-  static List<Subject> _parseSubjects(dynamic responseData) {
-    if (responseData == null) return [];
-    if (responseData is List) {
-      return responseData.map((data) => Subject.fromJson(data)).toList();
-    } else if (responseData['data']?['subjects'] is List) {
-      final subjects = responseData['data']['subjects'] as List;
-        subjects.map((data) => Subject.fromJson(data)).toList();
-    }
-    return [];
   }
 }
 
@@ -164,92 +91,43 @@ class _SubjectsPageState extends State<SubjectsPage>
     super.dispose();
   }
 
-  String getAcademicYear(String batchRange) {
-    if (batchRange.isEmpty) return "Year 1";
-    final years = batchRange.split('-');
-    if (years.length != 2) return "Year 1";
-    int startYear = int.tryParse(years[0]) ?? DateTime.now().year;
-    final now = DateTime.now();
-    int academicYear = 1;
-    if (now.year == startYear) {
-      academicYear = now.month >= 6 ? 1 : 0;
-    } else if (now.year == startYear + 1) {
-      academicYear = now.month >= 6 ? 2 : 1;
-    } else if (now.year == startYear + 2) {
-      academicYear = now.month >= 6 ? 3 : 2;
-    }
-    academicYear = academicYear.clamp(1, 2);
-    return "Year $academicYear";
-  }
-Future<void> _loadStudentDataAndFetchSubjects() async {
-  setState(() {
-    isLoading = true;
-    hasError = false;
-  });
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    
-    // Use passed parameters first, then fallback to SharedPreferences
-    rollNo = widget.rollNo ?? prefs.getString('rollNo');
-    studentName = widget.studentName ?? prefs.getString('studentName');
-    
-    if (rollNo == null) throw Exception('Please login again');
-    
-    await _fetchStudentProfile(rollNo!);
-    await _fetchSubjects();
-    _staggerCtrl.forward();
-  } catch (e) {
+  Future<void> _loadStudentDataAndFetchSubjects() async {
+    if (!mounted) return;
     setState(() {
-      hasError = true;
-      errorMessage = e.toString();
-      isLoading = false;
+      isLoading = true;
+      hasError = false;
+      errorMessage = '';
     });
-  }
-}
-
-  Future<void> _fetchStudentProfile(String rollNo) async {
     try {
-      final response = await http
-          .get(
-            Uri.parse("$baseApiUrl/students/$rollNo"),
-            headers: {"Referer": refererUrl},
-          )
-          .timeout(const Duration(seconds: 10));
-
-      if (response.statusCode == 200) {
-        var data = json.decode(response.body);
-        if (data["data"] != null) {
-          var currentAcademic = data["data"]["current_academic"];
-          programName = currentAcademic?["degree_name"] ?? "M.Sc. Computer Science";
-          section = currentAcademic?["section"] ?? "A";
-          String? batch = data["data"]["batch"] ?? "2025-2027";
-          year = getAcademicYear(batch!);
-          studentName = data["data"]["name"] ?? studentName;
-        }
+      final prefs = await SharedPreferences.getInstance();
+      rollNo = widget.rollNo ?? prefs.getString('rollNo');
+      studentName = widget.studentName ?? prefs.getString('studentName');
+      if (rollNo == null || rollNo!.trim().isEmpty) {
+        throw const StudentApiException('Please log in to view your subjects.');
       }
-    } catch (e) {
-      programName = "M.Sc. Computer Science";
-      section = "A";
-      year = "Year 1";
-    }
-  }
-
-  Future<void> _fetchSubjects() async {
-    try {
-      final fetchedSubjects = await ApiService.fetchSubjects(
-        rollNo: rollNo!,
-        programName: programName,
-        year: year,
-        section: section,
-      );
+      final profile = await StudentErpApi.getProfile(rollNo!);
+      profile.requireClassDetails();
+      final found = await StudentErpApi.getSubjects(profile);
+      if (!mounted) return;
       setState(() {
-        subjects = fetchedSubjects;
+        programName = profile.programName;
+        year = 'Year ${profile.year}';
+        section = profile.section;
+        if (profile.studentName.isNotEmpty) studentName = profile.studentName;
+        subjects = found.map(Subject.fromJson).toList();
         isLoading = false;
       });
-    } catch (e) {
-      setState(() {
+      _staggerCtrl.forward(from: 0);
+    } on StudentApiException catch (e) {
+      if (mounted) setState(() {
         hasError = true;
-        errorMessage = e.toString();
+        errorMessage = e.message;
+        isLoading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() {
+        hasError = true;
+        errorMessage = 'Could not load your subjects. Please retry.';
         isLoading = false;
       });
     }
@@ -264,7 +142,7 @@ Future<void> _loadStudentDataAndFetchSubjects() async {
     final t = type.toLowerCase();
     if (t.contains('prac') || t.contains('lab')) return c.violet;
     if (t.contains('core')) return c.cyan;
-    if (t.contains('elective')) return c.amber;
+    if (t.contains('elective') || t.contains('nmec') || t.contains('dse')) return c.amber;
     return c.green;
   }
 
@@ -272,7 +150,7 @@ Future<void> _loadStudentDataAndFetchSubjects() async {
     final t = type.toLowerCase();
     if (t.contains('prac') || t.contains('lab')) return Icons.computer_rounded;
     if (t.contains('core')) return Icons.menu_book_rounded;
-    if (t.contains('elective')) return Icons.auto_stories_rounded;
+    if (t.contains('elective') || t.contains('nmec') || t.contains('dse')) return Icons.auto_stories_rounded;
     return Icons.book_rounded;
   }
 
@@ -487,9 +365,9 @@ Future<void> _loadStudentDataAndFetchSubjects() async {
   }
 
   Widget _buildContent(ThemeProvider c) {
-    final coreCount = subjects.where((s) => s.type.contains('Core')).length;
-    final electiveCount = subjects.where((s) => s.type.contains('Elective')).length;
-    final practicalCount = subjects.where((s) => s.type.contains('Prac')).length;
+    final coreCount = subjects.where((s) => s.type.toLowerCase().contains('core')).length;
+    final electiveCount = subjects.where((s) => s.type.toLowerCase().contains('elective')).length;
+    final practicalCount = subjects.where((s) => s.type.toLowerCase().contains('prac') || s.type.toLowerCase().contains('lab')).length;
 
     return RefreshIndicator(
       onRefresh: _refreshData,
@@ -545,6 +423,23 @@ Future<void> _loadStudentDataAndFetchSubjects() async {
             ),
           ),
           const SliverToBoxAdapter(child: SizedBox(height: 12)),
+          if (subjects.isEmpty)
+            SliverToBoxAdapter(child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(children: [
+                Icon(Icons.menu_book_outlined, size: 42, color: c.textMid),
+                const SizedBox(height: 10),
+                Text('No subjects assigned yet', style: TextStyle(
+                  color: c.textHigh, fontSize: 15, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 6),
+                Text('The ERP timetable does not have any papers for your programme, year and section.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: c.textMid, fontSize: 12)),
+                const SizedBox(height: 14),
+                OutlinedButton.icon(onPressed: _refreshData,
+                  icon: const Icon(Icons.refresh_rounded), label: const Text('Refresh')),
+              ]),
+            )),
           SliverList(
             delegate: SliverChildBuilderDelegate(
               (context, index) {

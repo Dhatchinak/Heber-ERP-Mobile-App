@@ -54,12 +54,12 @@ class _StaffTimetableScreenState extends State<StaffTimetableScreen> {
 
   Future<void> _initializeData() async {
     final authProvider = context.read<AuthProvider>();
-    final staffId = authProvider.userData?['staff_id'];
-    _staffName = authProvider.userData?['name'] ?? 'Staff Member';
-    _designation = authProvider.userData?['designation'] ?? '';
-    _department = authProvider.userData?['department_name'] ?? '';
+    final staffId = authProvider.userData?['staff_id']?.toString();
+    _staffName = authProvider.userData?['name']?.toString() ?? 'Staff Member';
+    _designation = authProvider.userData?['designation']?.toString() ?? '';
+    _department = authProvider.userData?['department_name']?.toString() ?? '';
 
-    if (staffId != null) {
+    if (staffId != null && staffId.isNotEmpty) {
       await _fetchStaffData(staffId);
     } else {
       setState(() {
@@ -77,7 +77,7 @@ class _StaffTimetableScreenState extends State<StaffTimetableScreen> {
       });
 
       final response = await http.get(
-        Uri.parse("$_baseApiUrl/staff/$staffId"),
+        Uri.parse('$_baseApiUrl/staff/${Uri.encodeComponent(staffId)}'),
         headers: {
           'Referer': _refererUrl,
           'Accept': 'application/json',
@@ -87,18 +87,22 @@ class _StaffTimetableScreenState extends State<StaffTimetableScreen> {
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
 
-        // Safely extract data with null checks
+        // /staff/:id exposes class_attend, with paper_code/title/type.
         final classes = data['class_attend'] as List? ?? [];
 
+        if (!mounted) return;
         setState(() {
-          _timetableData = classes.map((cls) {
+          _timetableData = classes.whereType<Map>().map((cls) {
             return {
-              'dayOrder': cls['dayOrder'] ?? 0,
-              'hour': cls['hour'] ?? 0,
+              'dayOrder': int.tryParse(cls['dayOrder']?.toString() ?? '') ?? 0,
+              'hour': int.tryParse(cls['hour']?.toString() ?? '') ?? 0,
               'program_id': cls['program_id']?.toString() ?? 'Unknown',
               'section_name': cls['section_name']?.toString() ?? '',
               'year': cls['year']?.toString() ?? '',
               'room': cls['room']?.toString() ?? '',
+              'paper_code': cls['paper_code']?.toString() ?? '',
+              'paper_title': cls['paper_title']?.toString() ?? '',
+              'paper_type': cls['paper_type']?.toString() ?? '',
               'department_name': cls['department_name']?.toString() ?? '',
             };
           }).toList();
@@ -113,6 +117,7 @@ class _StaffTimetableScreenState extends State<StaffTimetableScreen> {
         throw Exception('Failed to load staff data: ${response.statusCode}');
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _errorMessage = "Error loading timetable: $e";
         _isLoading = false;
@@ -724,6 +729,8 @@ class _StaffTimetableScreenState extends State<StaffTimetableScreen> {
     final section = (classItem['section_name'] ?? '').toString();
     final year = (classItem['year'] ?? '').toString();
     final room = (classItem['room'] ?? '').toString();
+    final paperName = (classItem['paper_title'] ?? '').toString();
+    final paperCode = (classItem['paper_code'] ?? '').toString();
     final color = _getProgramColor(program);
     final timeSlot = _timeSlots[hour] ?? 'Time not available';
 
@@ -865,6 +872,14 @@ class _StaffTimetableScreenState extends State<StaffTimetableScreen> {
                         ),
                     ],
                   ),
+                  if (paperName.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(paperName, style: TextStyle(
+                        color: theme.textHigh, fontSize: 15, fontWeight: FontWeight.w800)),
+                    if (paperCode.isNotEmpty)
+                      Text(paperCode, style: TextStyle(
+                          color: theme.textMid, fontSize: 11, fontWeight: FontWeight.w600)),
+                  ],
                   const SizedBox(height: 12),
                   Text(
                     'Year $year • Section $section',

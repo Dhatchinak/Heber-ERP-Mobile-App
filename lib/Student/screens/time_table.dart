@@ -1,9 +1,10 @@
-﻿import 'package:bhc_erp/Student/theme_provider.dart';
+import 'package:bhc_erp/Student/theme_provider.dart';
 import 'package:bhc_erp/Student/widgets/custom_drawer.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'dart:convert';
-import 'package:http/http.dart' as http;
+import 'package:bhc_erp/Student/services/student_erp_api.dart';
+import 'package:bhc_erp/Student/services/student_timetable_personalizer.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -21,7 +22,7 @@ class _TimetableScreenState extends State<TimetableScreen>
     with TickerProviderStateMixin {
 
   // ── State ──────────────────────────────────────────────────────────────────
-  Map<String, dynamic>? _student;
+  StudentAcademicProfile? _profile;
   Map<String, dynamic>? _timetable;
   bool _loading = true;
   String _error = '';
@@ -33,6 +34,7 @@ class _TimetableScreenState extends State<TimetableScreen>
   String _programId = '';
   String _shift = 'Regular';
   String _studentName = '';
+  bool _nmecScheduleMissing = false;
 
   // ── Animations ─────────────────────────────────────────────────────────────
   late final AnimationController _pageAnim = AnimationController(
@@ -62,7 +64,7 @@ class _TimetableScreenState extends State<TimetableScreen>
   Future<void> _loadStudentName() async {
     final prefs = await SharedPreferences.getInstance();
     _studentName = prefs.getString('studentName') ?? '';
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   // ── Time slots ─────────────────────────────────────────────────────────────
@@ -124,88 +126,66 @@ class _TimetableScreenState extends State<TimetableScreen>
 
   Future<void> _fetchStudent() async {
     try {
-      final res = await http
-          .get(
-            Uri.parse('$_kApiBase/students/${widget.rollNo}'),
-            headers: {'Referer': _kReferer},
-          )
-          .timeout(const Duration(seconds: 15));
+      final profile = await StudentErpApi.getProfile(widget.rollNo);
       if (!mounted) return;
-      if (res.statusCode == 200) {
-        final j = json.decode(res.body);
-        final d = j['data'];
-        if (d != null) {
-          _student = d;
-          _programId = d['current_academic']?['program_code'] ?? '';
-          _programName = d['current_academic']?['program_name'] ?? '';
-          _section = d['current_academic']?['section'] ?? '';
-          _year = _parseYear(d['batch'] ?? '');
-          // Get student name from API response
-          _studentName = d['name'] ?? _studentName;
-        } else {
-          _fail('Student not found.');
-        }
-      } else {
-        _fail('Student API error ${res.statusCode}.');
-      }
-    } catch (e) {
-      _fail('Network error: $e');
+      profile.requireClassDetails(timetable: true);
+      _profile = profile;
+      _programId = profile.programId;
+      _programName = profile.programName;
+      _section = profile.section;
+      _year = profile.year;
+      if (profile.studentName.isNotEmpty) _studentName = profile.studentName;
+    } on StudentApiException catch (e) {
+      _fail(e.message);
+    } catch (_) {
+      _fail('Unable to load your student profile. Please retry.');
     }
   }
 
   Future<void> _fetchTimetable() async {
-    if (!mounted) return;
+    final profile = _profile;
+    if (profile == null || !mounted) return;
     try {
-      final deptCode =
-          _student?['current_academic']?['department_code'] ?? '';
-      if (deptCode.isEmpty) {
-        _fail('Department code not found.');
-        return;
-      }
-      final res = await http
-          .get(
-            Uri.parse('$_kApiBase/admin/departments/code/$deptCode'),
-            headers: {'Accept': 'application/json', 'Referer': _kReferer},
-          )
-          .timeout(const Duration(seconds: 20));
-      if (!mounted) return;
-      if (res.statusCode == 200) {
-        final j = json.decode(res.body);
-        final programs = j['programs'] as List? ?? [];
-        for (final p in programs) {
-          final pn = p['program_name']?.toString() ?? '';
-          final pi = p['program_id']?.toString() ?? '';
-          if (pn.toLowerCase().contains(_programName.toLowerCase()) ||
-              pi == _programId) {
-            for (final y in (p['years'] as List? ?? [])) {
-              if (y['year'] == _year) {
-                for (final s in (y['sections'] as List? ?? [])) {
-                  if (s['section_name']?.toString() == _section) {
-                    if (!mounted) return;
-                    setState(() {
-                      _timetable = {
-                        'program_name': pn,
-                        'section_shift':
-                            s['section_shift']?.toString() ?? 'Regular',
-                        'timetable': s['TimeTable'] as List? ?? [],
-                      };
-                      _shift = _timetable!['section_shift'];
-                      _loading = false;
-                    });
-                    _pageAnim.forward();
-                    return;
-                  }
-                }
-              }
-            }
-          }
+      // Section timetable contains *all* language/NMEC/DSE options.
+      final sectionData = await StudentErpApi.getTimetable(profile);
+      var personalized =
+          StudentTimetablePersonalizer.personalize(profile, sectionData);
+
+      // A registered NMEC may be taught in a different department. Only
+      // look it up if the student's exact code is missing from the class
+      // timetable; the host lookup verifies code/year/section/shift.
+      if (!StudentTimetablePersonalizer.containsSelectedNmec(
+          profile, personalized)) {
+        final external =
+            await StudentErpApi.getRegisteredNmecHours(profile);
+        if (external.isNotEmpty) {
+          personalized = StudentTimetablePersonalizer.personalize(
+              profile, sectionData, externalNmec: external);
         }
-        _fail('Timetable not found for $_programName · Yr $_year · Sec $_section');
-      } else {
-        _fail('Timetable API error ${res.statusCode}.');
       }
-    } catch (e) {
-      _fail('Failed to load timetable: $e');
+      if (!mounted) return;
+      setState(() {
+        _nmecScheduleMissing =
+            !StudentTimetablePersonalizer.containsSelectedNmec(
+                profile, personalized);
+        _timetable = {
+          ...personalized,
+          'program_name': profile.programName,
+          'section_shift':
+              personalized['section_shift']?.toString() ?? 'Regular',
+        };
+        _shift = _timetable!['section_shift'].toString();
+        _loading = false;
+      });
+      _pageAnim.forward(from: 0);
+      final todayOrder = await StudentErpApi.getTodayDayOrder();
+      if (mounted && todayOrder != null) {
+        setState(() => _selectedDay = todayOrder);
+      }
+    } on StudentApiException catch (e) {
+      _fail(e.message);
+    } catch (_) {
+      _fail('Unable to load your personal timetable. Please retry.');
     }
   }
 
@@ -217,24 +197,47 @@ class _TimetableScreenState extends State<TimetableScreen>
     });
   }
 
-  int _parseYear(String batch) {
-    try {
-      final sy = int.tryParse(batch.split('-').first) ?? DateTime.now().year;
-      final now = DateTime.now();
-      return (now.year - sy + (now.month >= 6 ? 1 : 0)).clamp(1, 4);
-    } catch (_) {
-      return 1;
-    }
-  }
-
   List<dynamic> _dayClasses() {
     if (_timetable == null) return [];
-    final tt = _timetable!['timetable'] as List;
-    return (tt.firstWhere(
-          (d) => d['dayOrder'] == _selectedDay,
-          orElse: () => {'hours': []},
-        )['hours'] as List?) ??
-        [];
+    final days = StudentErpApi.asList(_timetable!['timetable']);
+    final day = days.map(StudentErpApi.asMap).firstWhere(
+      (d) => int.tryParse('${d['dayOrder']}') == _selectedDay,
+      orElse: () => <String, dynamic>{},
+    );
+    final classes = <Map<String, dynamic>>[];
+    for (final hourValue in StudentErpApi.asList(day['hours'])) {
+      final hour = StudentErpApi.asMap(hourValue);
+      final period = int.tryParse('${hour['hour']}') ?? 0;
+      final grouped = <String, Map<String, dynamic>>{};
+      for (final paperValue in StudentErpApi.asList(hour['papers'])) {
+        final paper = StudentErpApi.asMap(paperValue);
+        final code = StudentAcademicProfile.canonicalCode(paper['paperCode']);
+        if (code.isEmpty && (paper['paperTitle']?.toString().trim() ?? '').isEmpty) {
+          continue;
+        }
+        // Multiple teachers for the same practical are one paper, not
+        // several simultaneous classes.
+        final key = code.isNotEmpty ? code : paper['paperTitle'].toString();
+        if (!grouped.containsKey(key)) {
+          grouped[key] = {...paper, 'hour': period};
+        } else {
+          final previous = grouped[key]!;
+          final names = <String>{
+            ...previous['staffName'].toString().split(' / ').where((s) => s.trim().isNotEmpty),
+            if ((paper['staffName']?.toString() ?? '').trim().isNotEmpty)
+              paper['staffName'].toString().trim(),
+          };
+          previous['staffName'] = names.join(' / ');
+        }
+      }
+      final hasConflict = grouped.length > 1;
+      for (final paper in grouped.values) {
+        paper['hasConflict'] = hasConflict;
+        classes.add(paper);
+      }
+    }
+    classes.sort((a, b) => (a['hour'] as int).compareTo(b['hour'] as int));
+    return classes;
   }
 
   // ── Build ───────────────────────────────────────────────────────────────────
@@ -529,6 +532,10 @@ class _TimetableScreenState extends State<TimetableScreen>
                     _heroPill('Year $_year', c.cyan, c),
                     _heroPill('Section $_section', c.violet, c),
                     _heroPill(_shift, c.green, c),
+                    if ((_profile?.partOneLanguage ?? '').isNotEmpty)
+                      _heroPill('Part I: ${_profile!.partOneLanguage}', c.cyan, c),
+                    if ((_profile?.nmecCode ?? '').isNotEmpty)
+                      _heroPill('NMEC: ${_profile!.nmecCode}', c.amber, c),
                   ],
                 ),
               ],
@@ -755,6 +762,24 @@ class _TimetableScreenState extends State<TimetableScreen>
             ],
           ),
           const SizedBox(height: 14),
+          if (_nmecScheduleMissing && (_profile?.nmecCode ?? '').isNotEmpty) ...[
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: c.amber.withOpacity(0.08),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: c.amber.withOpacity(0.32)),
+              ),
+              child: Text(
+                'Your registered NMEC (${_profile!.nmecCode}) is not '
+                'published in the matching section/host timetable. '
+                'Please verify its hours with the department.',
+                style: TextStyle(color: c.textHigh, fontSize: 12),
+              ),
+            ),
+          ],
           if (classes.isEmpty)
             _emptyDay(c)
           else
@@ -776,6 +801,14 @@ class _TimetableScreenState extends State<TimetableScreen>
     final faculty = item['staffName'] as String? ?? 'Staff';
     final paperType = item['paperType'] as String? ?? 'Class';
     final paperCode = item['paperCode'] as String? ?? '';
+    final hostDescription = <String>[
+      if ((item['hostDepartment']?.toString() ?? '').isNotEmpty)
+        item['hostDepartment'].toString(),
+      if ((item['hostSection']?.toString() ?? '').isNotEmpty)
+        'Section ${item['hostSection']}',
+      if ((item['room']?.toString() ?? '').isNotEmpty)
+        'Room ${item['room']}',
+    ].join(' · ');
     final color = _paperColor(paperType, c);
 
     return TweenAnimationBuilder<double>(
@@ -913,6 +946,24 @@ class _TimetableScreenState extends State<TimetableScreen>
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
+                      if (item['isHostNmec'] == true) ...[
+                        const SizedBox(height: 5),
+                        Text(
+                          'NMEC host · $hostDescription',
+                          style: TextStyle(
+                            color: c.amber,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                      if (item['hasConflict'] == true) ...[
+                        const SizedBox(height: 5),
+                        Text(
+                          'Schedule overlap — verify the allocated group',
+                          style: TextStyle(color: c.pink, fontSize: 10),
+                        ),
+                      ],
                       const SizedBox(height: 9),
                       Row(
                         children: [

@@ -19,6 +19,8 @@ import 'package:provider/provider.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 
 import 'package:bhc_erp/core/auth/auth_provider.dart';
+import 'package:bhc_erp/Staff/screens/role_home.dart';
+import 'package:bhc_erp/Staff/screens/staff_directory.dart';
 
 const String _kBaseApiUrl = 'https://apierp.bhc.edu.in';
 const String _kRefererUrl = 'http://117.232.64.75';
@@ -438,6 +440,18 @@ class _DrawerNav extends StatelessWidget {
             title: 'MAIN',
             theme: theme,
             items: [
+              if (authProvider.hasRole('admin') || authProvider.hasRole('hod'))
+                _NavItem(
+                  icon: Icons.admin_panel_settings_outlined,
+                  label: authProvider.hasRole('admin') ? 'Admin dashboard' : 'HOD dashboard',
+                  theme: theme,
+                  onTap: () {
+                    Navigator.pop(context);
+                    Navigator.of(context).pushAndRemoveUntil(
+                      MaterialPageRoute(builder: (_) => const RoleBasedHome()),
+                      (_) => false);
+                  },
+                ),
               _NavItem(
                 icon: Icons.dashboard_rounded,
                 label: 'Dashboard',
@@ -589,25 +603,21 @@ class _DrawerNav extends StatelessWidget {
               ),
             ],
           ),
-          if (isHod)
+          if (authProvider.hasRole('hod') || authProvider.hasRole('admin'))
             _NavSection(
-              title: 'HOD TOOLS',
+              title: 'ROLE MANAGEMENT',
               theme: theme,
               items: [
-                _NavItem(
-                  icon: Icons.people_alt_rounded,
-                  label: 'Faculty Overview',
-                  theme: theme,
-                  badge: 'HOD',
-                  onTap: () => _showComingSoon(context, 'Faculty Overview'),
-                ),
-                _NavItem(
-                  icon: Icons.assessment_rounded,
-                  label: 'Department Reports',
-                  theme: theme,
-                  badge: 'HOD',
-                  onTap: () => _showComingSoon(context, 'Department Reports'),
-                ),
+                if (authProvider.hasRole('hod'))
+                  _NavItem(icon: Icons.groups_2_outlined,
+                    label: 'Department faculty', theme: theme,
+                    onTap: () => _navigateToRoute(context, '/department-faculty',
+                      page: const StaffDirectory(departmentOnly: true))),
+                if (authProvider.hasRole('admin'))
+                  _NavItem(icon: Icons.manage_accounts_outlined,
+                    label: 'Staff directory', theme: theme,
+                    onTap: () => _navigateToRoute(context, '/staff-directory',
+                      page: const StaffDirectory())),
               ],
             ),
           const SizedBox(height: 16),

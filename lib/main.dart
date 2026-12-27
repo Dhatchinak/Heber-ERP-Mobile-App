@@ -11,6 +11,7 @@ import 'core/theme/app_theme.dart';
 import 'login/screens/unified_login_screen.dart';
 import 'Staff/screens/staff_dashboard.dart';
 import 'Staff/screens/admin_dashboard.dart';
+import 'Staff/screens/role_home.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -67,12 +68,13 @@ class _AppRoot extends StatelessWidget {
       home: SplashScreen(nextScreen: _resolveHome(context, auth, theme)),
       routes: {
         '/login': (_) => const UnifiedLoginScreen(),
-        '/staff-dashboard': (_) => const StaffDashboard(),
+        '/staff-dashboard': (_) => const RoleBasedHome(),
+        '/role-home': (_) => const RoleBasedHome(),
       },
       onGenerateRoute: (settings) {
         Widget? page;
         if (settings.name == '/login') page = const UnifiedLoginScreen();
-        if (settings.name == '/staff-dashboard') page = const StaffDashboard();
+        if (settings.name == '/staff-dashboard' || settings.name == '/role-home') page = const RoleBasedHome();
         if (page == null) return null;
         return _fadeSlideRoute(page);
       },
@@ -96,10 +98,7 @@ class _AppRoot extends StatelessWidget {
         studentName: auth.studentName ?? 'Student',
       );
     }
-    if (auth.userType == UserType.admin) {
-      return const AdminDashboard();
-    }
-    return const StaffDashboard();
+    return const RoleBasedHome();
   }
 }
 

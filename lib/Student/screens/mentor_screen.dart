@@ -1,8 +1,7 @@
 import 'package:bhc_erp/Student/theme_provider.dart';
 import 'package:bhc_erp/Student/widgets/custom_drawer.dart';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
-import 'dart:convert';
+import 'package:bhc_erp/Student/services/student_erp_api.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:intl/intl.dart';
@@ -46,7 +45,9 @@ class _MentorScreenState extends State<MentorScreen>
   final List<ChatMessage> _messages = [];
   final TextEditingController _chatCtrl = TextEditingController();
   final ScrollController _chatScroll = ScrollController();
-  bool _isMentorTyping = false;
+  bool _chatLoading = false;
+  bool _sendingChat = false;
+  String _chatError = '';
 
   // ── Animations ──
   late AnimationController _appBarGlow;
@@ -69,12 +70,6 @@ class _MentorScreenState extends State<MentorScreen>
         curve: Interval(i * 0.1, 1.0, curve: Curves.easeOutCubic),
       ),
     );
-    // seed chat with welcome
-    _messages.add(ChatMessage(
-      text: 'Hello! Feel free to ask me anything about your academics or goals.',
-      isStudent: false,
-      time: DateTime.now().subtract(const Duration(minutes: 30)),
-    ));
     _loadStudentName();
     _fetchMentorData();
   }
@@ -92,31 +87,68 @@ class _MentorScreenState extends State<MentorScreen>
 
   Future<void> _loadStudentName() async {
     final prefs = await SharedPreferences.getInstance();
-    setState(() => _studentName = prefs.getString('studentName') ?? widget.studentName);
+    if (mounted) setState(() => _studentName = prefs.getString('studentName') ?? widget.studentName);
   }
 
   Future<void> _fetchMentorData() async {
-    setState(() { _isLoading = true; _hasError = false; });
+    if (!mounted) return;
+    setState(() { _isLoading = true; _hasError = false; _errorMessage = ''; });
     try {
-      final res = await http.get(
-        Uri.parse('https://apierp.bhc.edu.in/staff/mentorship/get_student_session/${widget.rollNo}'),
-        headers: {'Referer': 'http://117.232.64.75', 'Content-Type': 'application/json', 'Accept': 'application/json'},
-      ).timeout(const Duration(seconds: 12));
-      if (res.statusCode == 200) {
-        final data = json.decode(res.body);
-        if (data['success'] == true) {
-          setState(() {
-            _totalSessions = data['data']['total_sessions'] ?? 0;
-            _sessionInfo   = data['data']['session_info'] ?? [];
-            _staffInfo     = data['data']['staff_info'] ?? [];
-          });
-        } else throw Exception('API returned success: false');
+      final result = await StudentErpApi.getMentorship(widget.rollNo);
+      final data = StudentErpApi.asMap(result['data']);
+      if (!mounted) return;
+      final staff = StudentErpApi.asList(data['staff_info']);
+      final sessions = StudentErpApi.asList(data['session_info']);
+      setState(() {
+        _totalSessions = int.tryParse('${data['total_sessions']}') ?? sessions.length;
+        _sessionInfo = sessions;
+        _staffInfo = staff;
+      });
+      if (staff.isNotEmpty) await _fetchChat();
+    } on StudentApiException catch (e) {
+      if (!mounted) return;
+      if (e.statusCode == 404) {
+        setState(() { _totalSessions = 0; _sessionInfo = []; _staffInfo = []; });
+      } else {
+        setState(() { _hasError = true; _errorMessage = e.message; });
       }
-    } catch (e) {
-      setState(() { _hasError = true; _errorMessage = e.toString(); });
+    } catch (_) {
+      if (mounted) setState(() {
+        _hasError = true;
+        _errorMessage = 'Could not load your assigned mentor. Please retry.';
+      });
     } finally {
-      setState(() => _isLoading = false);
-      if (!_hasError && mounted) _staggerCtrl.forward();
+      if (mounted) {
+        setState(() => _isLoading = false);
+        if (!_hasError) _staggerCtrl.forward(from: 0);
+      }
+    }
+  }
+
+  Future<void> _fetchChat() async {
+    if (!mounted || _staffInfo.isEmpty) return;
+    final mentorId = _staffInfo[0]['staff_id']?.toString() ?? '';
+    if (mentorId.isEmpty) return;
+    setState(() { _chatLoading = true; _chatError = ''; });
+    try {
+      final history = await StudentErpApi.getMentorChat(mentorId, widget.rollNo);
+      if (!mounted) return;
+      setState(() {
+        _messages
+          ..clear()
+          ..addAll(history.map((data) => ChatMessage(
+            text: data['message']?.toString() ?? '',
+            isStudent: data['senderId']?.toString() == widget.rollNo,
+            time: DateTime.tryParse(data['createdAt']?.toString() ?? '')?.toLocal() ?? DateTime.now(),
+          )));
+      });
+      _scrollChat();
+    } on StudentApiException catch (e) {
+      if (mounted) setState(() => _chatError = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _chatError = 'Could not load messages.');
+    } finally {
+      if (mounted) setState(() => _chatLoading = false);
     }
   }
 
@@ -132,37 +164,37 @@ class _MentorScreenState extends State<MentorScreen>
     } catch (_) { return date.toString(); }
   }
 
-  // ─── SEND CHAT MESSAGE ────────────────────────────────────────────────────
-  void _sendMessage() {
-    final text = _chatCtrl.text.trim();
-    if (text.isEmpty) return;
-    setState(() {
-      _messages.add(ChatMessage(text: text, isStudent: true, time: DateTime.now()));
-      _isMentorTyping = true;
-    });
-    _chatCtrl.clear();
-    _scrollChat();
-    // Simulate mentor reply
-    Future.delayed(const Duration(seconds: 2), () {
+  // Send actual messages through /staff/mentorship/chat — never fabricate
+  // a mentor reply or show a successful send before the server confirms it.
+  Future<void> _sendMessage() async {
+    final message = _chatCtrl.text.trim();
+    if (message.isEmpty || _sendingChat || _staffInfo.isEmpty) return;
+    final staffId = _staffInfo[0]['staff_id']?.toString() ?? '';
+    if (staffId.isEmpty) return;
+    setState(() => _sendingChat = true);
+    try {
+      final saved = await StudentErpApi.sendMentorChat(
+        staffId: staffId, rollNo: widget.rollNo, message: message);
       if (!mounted) return;
       setState(() {
-        _isMentorTyping = false;
         _messages.add(ChatMessage(
-          text: _autoReply(text),
-          isStudent: false,
-          time: DateTime.now(),
+          text: saved['message']?.toString() ?? message,
+          isStudent: true,
+          time: DateTime.tryParse(saved['createdAt']?.toString() ?? '')?.toLocal() ?? DateTime.now(),
         ));
+        _chatError = '';
+        _chatCtrl.clear();
       });
       _scrollChat();
-    });
-  }
-
-  String _autoReply(String msg) {
-    final lower = msg.toLowerCase();
-    if (lower.contains('attendance')) return 'Please ensure you maintain at least 75% attendance to be eligible for exams.';
-    if (lower.contains('exam') || lower.contains('marks')) return 'Focus on previous year papers and practice regularly. You can do it!';
-    if (lower.contains('hello') || lower.contains('hi')) return 'Hello! How can I help you today?';
-    return "Thank you for reaching out. I'll get back to you shortly. Please feel free to come during office hours.";
+    } on StudentApiException catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Message not sent: ${e.message}')));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Message not sent. Please retry.')));
+    } finally {
+      if (mounted) setState(() => _sendingChat = false);
+    }
   }
 
   void _scrollChat() {
@@ -268,7 +300,7 @@ class _MentorScreenState extends State<MentorScreen>
           final active = _tabIndex == i;
           return Expanded(
             child: GestureDetector(
-              onTap: () => setState(() { _tabIndex = i; if (i == 2) _scrollChat(); }),
+              onTap: () { setState(() => _tabIndex = i); if (i == 2) _fetchChat(); },
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
                 padding: const EdgeInsets.symmetric(vertical: 10),
@@ -326,20 +358,14 @@ class _MentorScreenState extends State<MentorScreen>
                     Container(width: 6, height: 6, margin: const EdgeInsets.only(right: 5),
                         decoration: BoxDecoration(shape: BoxShape.circle, color: c.green,
                             boxShadow: [BoxShadow(color: c.green.withOpacity(0.6), blurRadius: 4)])),
-                    Text('Online • ${mentor?['designation'] ?? 'Faculty'}',
+                    Text('Mentor • ${mentor?['designation'] ?? 'Faculty'}',
                         style: TextStyle(color: c.textMid, fontSize: 11)),
                   ]),
                 ]),
               ),
-              // Call icon button
-              Container(
-                width: 36, height: 36,
-                decoration: BoxDecoration(
-                  color: c.cyan.withOpacity(0.08), borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: c.cyan.withOpacity(0.2)),
-                ),
-                child: Icon(Icons.call_rounded, color: c.cyan, size: 18),
-              ),
+              // Refresh the real chat history
+              IconButton(onPressed: _fetchChat, tooltip: 'Refresh messages',
+                  icon: Icon(Icons.refresh_rounded, color: c.cyan, size: 20)),
             ],
           ),
         ),
@@ -348,13 +374,14 @@ class _MentorScreenState extends State<MentorScreen>
           child: ListView.builder(
             controller: _chatScroll,
             padding: const EdgeInsets.all(16),
-            itemCount: _messages.length + (_isMentorTyping ? 1 : 0),
-            itemBuilder: (_, i) {
-              if (_isMentorTyping && i == _messages.length) {
-                return _buildTypingIndicator(c);
-              }
-              return _buildMessageBubble(c, _messages[i]);
-            },
+            itemCount: _messages.isEmpty ? 1 : _messages.length,
+            itemBuilder: (_, i) => _messages.isEmpty
+                ? Center(child: Padding(padding: const EdgeInsets.all(24),
+                    child: Text(_chatLoading ? 'Loading messages…' : _chatError.isNotEmpty
+                        ? _chatError : 'No messages yet. Start a conversation with your mentor.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: c.textMid, fontSize: 12))))
+                : _buildMessageBubble(c, _messages[i]),
           ),
         ),
         // Input bar
@@ -372,6 +399,7 @@ class _MentorScreenState extends State<MentorScreen>
                   ),
                   child: TextField(
                     controller: _chatCtrl,
+                    enabled: !_sendingChat,
                     maxLines: 4, minLines: 1,
                     style: TextStyle(color: c.textHigh, fontSize: 14),
                     decoration: InputDecoration(
@@ -386,7 +414,7 @@ class _MentorScreenState extends State<MentorScreen>
               ),
               const SizedBox(width: 8),
               GestureDetector(
-                onTap: _sendMessage,
+                onTap: _sendingChat ? null : _sendMessage,
                 child: Container(
                   width: 42, height: 42,
                   decoration: BoxDecoration(
@@ -636,7 +664,7 @@ class _MentorScreenState extends State<MentorScreen>
         ),
         // Chat CTA
         GestureDetector(
-          onTap: () => setState(() => _tabIndex = 2),
+          onTap: () { setState(() => _tabIndex = 2); _fetchChat(); },
           child: Container(
             margin: const EdgeInsets.fromLTRB(16, 8, 16, 16),
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -875,7 +903,7 @@ class _MentorScreenState extends State<MentorScreen>
       const SizedBox(height: 20),
       Text('No Mentor Assigned', style: TextStyle(color: c.textHigh, fontSize: 18, fontWeight: FontWeight.w700)),
       const SizedBox(height: 10),
-      Text('No sessions found for your roll number.', textAlign: TextAlign.center,
+      Text('There is no mentor assignment for your roll number in the staff mentorship system.', textAlign: TextAlign.center,
           style: TextStyle(color: c.textMid, fontSize: 13)),
       const SizedBox(height: 20),
       GestureDetector(

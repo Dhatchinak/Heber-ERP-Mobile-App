@@ -4,8 +4,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/auth/auth_provider.dart';
-import '../widgets/impersonation_banner.dart';
-import 'staff_dashboard.dart';
+
+import 'role_home.dart';
 
 class StaffMasterScreen extends StatefulWidget {
   const StaffMasterScreen({super.key});
@@ -20,6 +20,11 @@ class _StaffMasterScreenState extends State<StaffMasterScreen> {
   String? _error;
 
   Future<void> _goToStaff() async {
+    final auth = context.read<AuthProvider>();
+    if (!auth.hasRole('admin') || auth.isImpersonating) {
+      setState(() => _error = 'Admin access required.');
+      return;
+    }
     final id = _staffIdController.text.trim();
     if (id.isEmpty) {
       setState(() => _error = 'Enter a Staff ID');
@@ -31,13 +36,10 @@ class _StaffMasterScreenState extends State<StaffMasterScreen> {
     });
 
     try {
-      await context.read<AuthProvider>().impersonateStaff(id);
+      await auth.impersonateStaff(id);
       if (!mounted) return;
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => const ImpersonationBanner(child: StaffDashboard()),
-        ),
-      );
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const RoleBasedHome()), (_) => false); 
     } catch (e) {
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
     } finally {
@@ -53,6 +55,10 @@ class _StaffMasterScreenState extends State<StaffMasterScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final auth = context.watch<AuthProvider>();
+    if (!auth.hasRole('admin') || auth.isImpersonating) {
+      return const Scaffold(body: Center(child: Text('Admin access required.')));
+    }
     return Scaffold(
       appBar: AppBar(
         title: const Text('Staff Master'),
@@ -74,7 +80,7 @@ class _StaffMasterScreenState extends State<StaffMasterScreen> {
               textCapitalization: TextCapitalization.characters,
               decoration: InputDecoration(
                 labelText: 'Staff ID',
-                hintText: 'e.g. BHC1234',
+                hintText: 'BHC-STE-00446',
                 border: const OutlineInputBorder(),
                 errorText: _error,
                 prefixIcon: const Icon(Icons.badge_outlined),

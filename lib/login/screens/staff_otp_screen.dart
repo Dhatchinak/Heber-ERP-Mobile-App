@@ -171,7 +171,7 @@ class _OTPLoginScreenState extends State<OTPLoginScreen>
         )
         .timeout(const Duration(seconds: 10));
 
-    debugPrint('SendOTP status: ${response.statusCode} body: ${response.body}');
+    debugPrint('SendOTP status: ${response.statusCode}');
 
     if (response.statusCode == 200) {
       final data = json.decode(response.body);
@@ -215,8 +215,7 @@ class _OTPLoginScreenState extends State<OTPLoginScreen>
           )
           .timeout(const Duration(seconds: 10));
 
-      debugPrint(
-          'VerifyOTP status: ${response.statusCode} body: ${response.body}');
+      debugPrint('VerifyOTP status: ${response.statusCode}');
 
       if (response.statusCode == 200) {
         final body = json.decode(response.body) as Map<String, dynamic>;
@@ -256,7 +255,7 @@ class _OTPLoginScreenState extends State<OTPLoginScreen>
         if (!mounted) return;
         Navigator.pushAndRemoveUntil(
           context,
-          MaterialPageRoute(builder: (_) => const StaffDashboard()),
+          MaterialPageRoute(builder: (_) => const RoleBasedHome()),
           (route) => false,
         );
       } else if (response.statusCode == 401) {
